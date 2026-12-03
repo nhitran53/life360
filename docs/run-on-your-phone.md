@@ -10,6 +10,7 @@ How to put the app on your own phone, sign in with a real account and share your
 |---|---|
 | An **Android** phone | [Android](#android) on any computer (Windows, Mac or Linux) |
 | An **iPhone** | [iPhone](#iphone). You need a Mac, so the easiest way is to plug into Nhi's Mac |
+| An **iPhone** and only a **Windows** laptop | You can't install on the iPhone from Windows. See [Windows laptop + iPhone](windows-teammates.md) |
 
 ---
 
