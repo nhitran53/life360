@@ -134,6 +134,28 @@ void main() {
     handle.dispose();
   });
 
+  testWidgets('the podium reads rank, name and score for each place', (
+    tester,
+  ) async {
+    final handle = tester.ensureSemantics();
+    await pumpBoard(tester);
+    await selectBoard(tester, LeaderboardBoard.steps);
+    final board = await stats.leaderboard(StatMetric.steps, weekOf: now);
+
+    for (var i = 0; i < 3; i++) {
+      final e = board[i];
+      final label =
+          '${ordinal(e.rank)} place, ${e.user.displayName}, '
+          '${formatThousands(e.value.round())} steps';
+      final podium = find.descendant(
+        of: find.byKey(ValueKey('podium-${i + 1}')),
+        matching: find.bySemanticsLabel(RegExp('^${RegExp.escape(label)}')),
+      );
+      expect(podium, findsOneWidget, reason: label);
+    }
+    handle.dispose();
+  });
+
   group('family leaderboards', () {
     test('userIds ranks you against just that family', () async {
       final board = await stats.leaderboard(
