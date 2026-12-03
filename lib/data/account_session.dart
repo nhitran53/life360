@@ -56,6 +56,10 @@ class AccountSession extends ChangeNotifier {
   /// set up for the platform. The welcome and sign-in screens say so.
   final bool practiceMode;
 
+  /// Real accounts with friends and stats in Firestore. Screens hide their
+  /// sample data (families, heart rates, Fitbit) for these.
+  bool get usesRealData => statsDb != null;
+
   FriendsRepository? _friends;
   SharingRepository? _sharing;
 

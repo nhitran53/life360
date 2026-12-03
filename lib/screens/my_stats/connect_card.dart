@@ -28,6 +28,8 @@ class _ConnectCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final source = stats.sourceName;
+    // Real accounts never see sample stats, so don't promise any.
+    final real = AccountScope.maybeOf(context)?.usesRealData ?? false;
     final theme = Theme.of(context).textTheme;
     final denied = stats.deniedMetrics;
     final deniedNames = [
@@ -71,7 +73,9 @@ class _ConnectCard extends StatelessWidget {
           installLabel = 'Update $source';
         case HealthAvailability.unsupported:
           title = '$source is not available';
-          message = "This device can't sync health stats. Showing demo data.";
+          message = real
+              ? "This device can't sync health stats."
+              : "This device can't sync health stats. Showing demo data.";
         case HealthAvailability.blockedInBuild:
           title = "$source isn't available in this build";
           message = stats.sourceOptions.any((o) => o.id == takeoutOptionId)
@@ -82,8 +86,10 @@ class _ConnectCard extends StatelessWidget {
           title = 'No access to $source';
           message = 'Allow reading your stats in $source, then try again.';
         case null:
-          title = 'Showing demo data';
-          message = 'Connect $source to sync your real stats.';
+          title = real ? 'Connect $source' : 'Showing demo data';
+          message = real
+              ? 'Connect $source to see your stats.'
+              : 'Connect $source to sync your real stats.';
       }
       icon = stats.availability == null ? Icons.sync : Icons.warning_amber;
       iconColor = stats.availability == null

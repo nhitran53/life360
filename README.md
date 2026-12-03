@@ -53,6 +53,8 @@ Then start an emulator or simulator and run:
 flutter run
 ```
 
+To use real health data and real accounts on your own phone, follow [Run Friend 360 on your phone](docs/run-on-your-phone.md).
+
 ### Android
 
 - Android 8.0 (API 26) or later. Health Connect is built into Android 14+; on older versions the app offers to install it.
