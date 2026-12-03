@@ -7,6 +7,7 @@ import '../theme/app_colors.dart';
 import '../theme/app_theme.dart';
 import '../widgets/chunky.dart';
 import '../widgets/friend_widgets.dart';
+import 'add_friends/add_friends_controller.dart';
 
 // ---------------------------------------------------------------------------
 // FRIENDS — your code, add people, answer requests, manage your list
@@ -21,136 +22,22 @@ class AddFriendsScreen extends StatefulWidget {
   State<AddFriendsScreen> createState() => _AddFriendsScreenState();
 }
 
-/// Where someone stands with you, which decides their button.
-enum _Relation { none, friend, sent, received }
-
-class _Request {
-  const _Request(this.friendship, this.user);
-
-  final Friendship friendship;
-  final UserProfile user;
-}
-
 class _AddFriendsScreenState extends State<AddFriendsScreen> {
-  FriendsRepository get _repo => widget.friends;
-
-  UserProfile? _me;
-  List<UserProfile> _friends = const [];
-  List<_Request> _incoming = const [];
-  List<_Request> _outgoing = const [];
-  bool _loaded = false;
-  bool _loadFailed = false;
-
+  late final AddFriendsController _controller;
   final _query = TextEditingController();
-  List<UserProfile> _results = const [];
-  int _searchToken = 0;
-
-  /// Users with an action in flight, so buttons can't be double-tapped.
-  final _busy = <String>{};
 
   @override
   void initState() {
     super.initState();
-    _reload();
+    _controller = AddFriendsController(widget.friends, onMessage: _showMessage)
+      ..reload();
   }
 
   @override
   void dispose() {
+    _controller.dispose();
     _query.dispose();
     super.dispose();
-  }
-
-  Future<void> _reload() async {
-    try {
-      final me = await _repo.currentUser();
-      final friends = await _repo.friends();
-      final incoming = await _withUsers(await _repo.incomingRequests(), me);
-      final outgoing = await _withUsers(await _repo.outgoingRequests(), me);
-      if (!mounted) return;
-      setState(() {
-        _me = me;
-        _friends = friends;
-        _incoming = incoming;
-        _outgoing = outgoing;
-        _loaded = true;
-        _loadFailed = false;
-      });
-    } on Exception {
-      if (mounted) setState(() => _loadFailed = true);
-    }
-  }
-
-  Future<List<_Request>> _withUsers(
-    List<Friendship> list,
-    UserProfile me,
-  ) async {
-    final out = <_Request>[];
-    for (final f in list) {
-      final user = await _repo.userById(f.otherUserId(me.id));
-      if (user != null) out.add(_Request(f, user));
-    }
-    return out;
-  }
-
-  /// A friend code or invite link finds that one person; anything else
-  /// searches usernames and names.
-  Future<void> _search(String input) async {
-    final token = ++_searchToken;
-    final code = friendCodeFrom(input);
-    final UserProfile? byCode;
-    final List<UserProfile> byName;
-    try {
-      byCode = code == null ? null : await _repo.findByFriendCode(code);
-      byName = await _repo.searchUsers(input);
-    } on Exception catch (e) {
-      debugPrint('Friend search failed: ${e.runtimeType}');
-      if (!mounted || token != _searchToken) return;
-      setState(() => _results = const []);
-      _showMessage("Couldn't search right now. Check your connection.");
-      return;
-    }
-    if (!mounted || token != _searchToken) return;
-    final me = _me?.id;
-    setState(() {
-      _results = [
-        if (byCode != null && byCode.id != me) byCode,
-        ...byName.where((u) => u.id != byCode?.id),
-      ];
-    });
-  }
-
-  _Relation _relationTo(UserProfile user) {
-    if (_friends.any((f) => f.id == user.id)) return _Relation.friend;
-    if (_outgoing.any((r) => r.user.id == user.id)) return _Relation.sent;
-    if (_incoming.any((r) => r.user.id == user.id)) return _Relation.received;
-    return _Relation.none;
-  }
-
-  /// Runs [action] for [user], then refreshes and says how it went.
-  Future<void> _act(
-    UserProfile user,
-    Future<void> Function() action,
-    String done,
-  ) async {
-    if (_busy.contains(user.id)) return;
-    setState(() => _busy.add(user.id));
-    String message = done;
-    try {
-      await action();
-    } on FriendRequestException catch (e) {
-      message = e.message;
-    } on Exception catch (e) {
-      // Offline, timeout or permission denied: never leave buttons stuck.
-      debugPrint('Friend action failed: ${e.runtimeType}');
-      message = "That didn't go through. Check your connection and try again.";
-    }
-    try {
-      await _reload();
-      if (mounted && _query.text.isNotEmpty) await _search(_query.text);
-    } finally {
-      if (mounted) setState(() => _busy.remove(user.id));
-    }
-    _showMessage(message);
   }
 
   void _showMessage(String message) {
@@ -159,26 +46,6 @@ class _AddFriendsScreenState extends State<AddFriendsScreen> {
       ..hideCurrentSnackBar()
       ..showSnackBar(SnackBar(content: Text(message)));
   }
-
-  Future<void> _add(UserProfile u) => _act(
-    u,
-    () => _repo.sendRequest(u.id),
-    'Request sent to ${u.displayName} 👋',
-  );
-
-  Future<void> _respond(_Request r, {required bool accept}) => _act(
-    r.user,
-    () => _repo.respondToRequest(r.friendship.id, accept: accept),
-    accept
-        ? 'You and ${r.user.displayName} are friends now 🎉'
-        : 'Request from ${r.user.displayName} declined',
-  );
-
-  Future<void> _cancel(_Request r) => _act(
-    r.user,
-    () => _repo.cancelRequest(r.friendship.id),
-    'Request to ${r.user.displayName} canceled',
-  );
 
   Future<void> _remove(UserProfile u) async {
     final ok = await showDialog<bool>(
@@ -202,11 +69,7 @@ class _AddFriendsScreenState extends State<AddFriendsScreen> {
       ),
     );
     if (ok != true) return;
-    await _act(
-      u,
-      () => _repo.removeFriend(u.id),
-      '${u.displayName} removed from your friends',
-    );
+    await _controller.remove(u);
   }
 
   Future<void> _copy(String text, String what) async {
@@ -218,21 +81,27 @@ class _AddFriendsScreenState extends State<AddFriendsScreen> {
   }
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: _controller,
+    builder: (context, _) => _buildScaffold(context),
+  );
+
+  Widget _buildScaffold(BuildContext context) {
     final text = Theme.of(context).textTheme;
-    final me = _me;
+    final c = _controller;
+    final me = c.me;
 
     return Scaffold(
       appBar: AppBar(title: const Text('Friends')),
       body: SafeArea(
         top: false,
-        child: _loadFailed && !_loaded
+        child: c.loadFailed && !c.loaded
             ? Center(
                 child: ChunkyButton(
                   label: 'Retry',
                   icon: Icons.refresh,
                   expand: false,
-                  onPressed: _reload,
+                  onPressed: c.reload,
                 ),
               )
             : me == null
@@ -255,7 +124,7 @@ class _AddFriendsScreenState extends State<AddFriendsScreen> {
                   TextField(
                     key: const ValueKey('friend-search'),
                     controller: _query,
-                    onChanged: _search,
+                    onChanged: c.search,
                     textInputAction: TextInputAction.search,
                     autocorrect: false,
                     decoration: InputDecoration(
@@ -275,13 +144,13 @@ class _AddFriendsScreenState extends State<AddFriendsScreen> {
                   ),
                   if (_query.text.trim().length >= 2) ...[
                     const SizedBox(height: 10),
-                    if (_results.isEmpty)
+                    if (c.results.isEmpty)
                       Text(
                         'No one found. Check the code and try again 🔍',
                         style: text.bodySmall,
                       )
                     else
-                      for (final u in _results) ...[
+                      for (final u in c.results) ...[
                         _PersonRow(
                           key: ValueKey('result-${u.id}'),
                           user: u,
@@ -293,10 +162,10 @@ class _AddFriendsScreenState extends State<AddFriendsScreen> {
                   const SizedBox(height: 24),
 
                   // REQUESTS
-                  if (_incoming.isNotEmpty) ...[
+                  if (c.incoming.isNotEmpty) ...[
                     Text('Requests', style: text.titleLarge),
                     const SizedBox(height: 10),
-                    for (final r in _incoming) ...[
+                    for (final r in c.incoming) ...[
                       _PersonRow(
                         key: ValueKey('incoming-${r.user.id}'),
                         user: r.user,
@@ -307,12 +176,12 @@ class _AddFriendsScreenState extends State<AddFriendsScreen> {
                             _SmallButton(
                               label: 'Decline',
                               secondary: true,
-                              onTap: () => _respond(r, accept: false),
+                              onTap: () => c.respond(r, accept: false),
                             ),
                             const SizedBox(width: 8),
                             _SmallButton(
                               label: 'Accept',
-                              onTap: () => _respond(r, accept: true),
+                              onTap: () => c.respond(r, accept: true),
                             ),
                           ],
                         ),
@@ -321,10 +190,10 @@ class _AddFriendsScreenState extends State<AddFriendsScreen> {
                     ],
                     const SizedBox(height: 16),
                   ],
-                  if (_outgoing.isNotEmpty) ...[
+                  if (c.outgoing.isNotEmpty) ...[
                     Text('Sent', style: text.titleLarge),
                     const SizedBox(height: 10),
-                    for (final r in _outgoing) ...[
+                    for (final r in c.outgoing) ...[
                       _PersonRow(
                         key: ValueKey('outgoing-${r.user.id}'),
                         user: r.user,
@@ -332,7 +201,7 @@ class _AddFriendsScreenState extends State<AddFriendsScreen> {
                         trailing: _SmallButton(
                           label: 'Cancel',
                           secondary: true,
-                          onTap: () => _cancel(r),
+                          onTap: () => c.cancel(r),
                         ),
                       ),
                       const SizedBox(height: 8),
@@ -342,16 +211,16 @@ class _AddFriendsScreenState extends State<AddFriendsScreen> {
 
                   // FRIENDS
                   Text(
-                    'Your friends (${_friends.length})',
+                    'Your friends (${c.friends.length})',
                     style: text.titleLarge,
                   ),
                   const SizedBox(height: 10),
-                  if (_friends.isEmpty)
+                  if (c.friends.isEmpty)
                     Text(
                       'No friends yet. Share your code to get started 🚀',
                       style: text.bodySmall,
                     ),
-                  for (final f in _friends) ...[
+                  for (final f in c.friends) ...[
                     _PersonRow(
                       key: ValueKey('friend-row-${f.id}'),
                       user: f,
@@ -370,22 +239,17 @@ class _AddFriendsScreenState extends State<AddFriendsScreen> {
   }
 
   Widget _resultAction(UserProfile u) {
-    final busy = _busy.contains(u.id);
-    return switch (_relationTo(u)) {
-      _Relation.friend => const _Tag('Friends ✓'),
-      _Relation.sent => const _Tag('Requested'),
-      _Relation.received => _SmallButton(
+    final busy = _controller.isBusy(u.id);
+    return switch (_controller.relationTo(u)) {
+      FriendRelation.friend => const _Tag('Friends ✓'),
+      FriendRelation.sent => const _Tag('Requested'),
+      FriendRelation.received => _SmallButton(
         label: 'Accept',
-        onTap: busy
-            ? null
-            : () => _respond(
-                _incoming.firstWhere((r) => r.user.id == u.id),
-                accept: true,
-              ),
+        onTap: busy ? null : () => _controller.acceptFrom(u),
       ),
-      _Relation.none => _SmallButton(
+      FriendRelation.none => _SmallButton(
         label: 'Add',
-        onTap: busy ? null : () => _add(u),
+        onTap: busy ? null : () => _controller.add(u),
       ),
     };
   }
