@@ -4,11 +4,12 @@
 // tests don't depend on exactly how long it runs.
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'package:life360/data/device_screen_time.dart';
 import 'package:life360/data/family_store.dart';
-import 'package:life360/hub_screen.dart';
 import 'package:life360/screens/friends_stats_screen.dart';
 import 'package:life360/main.dart';
 import 'package:life360/screens/circle_screen.dart';
@@ -27,6 +28,23 @@ void useTallPhone(WidgetTester tester) {
 void main() {
   // The app's services remember the health connection in shared_preferences.
   setUp(() => SharedPreferences.setMockInitialValues({}));
+
+  // Tests run as Android, so the app reads screen time through the native
+  // usage stats channel. Stand in for it: usage access is off.
+  setUp(() {
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(
+          const MethodChannel(AndroidUsageScreenTime.channelName),
+          (call) async => call.method == 'hasUsageAccess' ? false : null,
+        );
+  });
+  tearDown(() {
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(
+          const MethodChannel(AndroidUsageScreenTime.channelName),
+          null,
+        );
+  });
 
   testWidgets('Home screen shows logo, name, tagline and button',
           (WidgetTester tester) async {
@@ -75,6 +93,20 @@ void main() {
         expect(find.text('78 bpm'), findsOneWidget);
         expect(find.text('Live · synced 1 min ago'), findsOneWidget);
       });
+
+  testWidgets('Invite people opens the invite sheet', (tester) async {
+    useTallPhone(tester);
+
+    await tester.pumpWidget(const MaterialApp(home: CircleScreen()));
+    await tester.pump();
+
+    await tester.tap(find.byKey(const ValueKey('invite-people-button')));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Invite people'), findsWidgets);
+    expect(find.byKey(const ValueKey('invite-input')), findsOneWidget);
+    expect(find.text('Suggested for you'), findsOneWidget);
+  });
 
   testWidgets('Circle home links to My Stats with the connect button',
           (WidgetTester tester) async {
@@ -314,18 +346,6 @@ void main() {
         expect(find.text('All friends'), findsOneWidget);
       });
 
-  testWidgets("Friends' Stats hub card opens the Friends' Stats screen",
-          (WidgetTester tester) async {
-        await tester.pumpWidget(const MaterialApp(home: HubScreen()));
-        await tester.pump(const Duration(seconds: 2));
-
-        await tester.tap(find.text("Friends' Stats"));
-        await tester.pumpAndSettle();
-
-        expect(find.byType(FriendsStatsScreen), findsOneWidget);
-        expect(find.text('Coming soon 👀'), findsNothing);
-      });
-
   testWidgets("Circle home links to Friends' Stats",
           (WidgetTester tester) async {
         useTallPhone(tester);
@@ -341,16 +361,6 @@ void main() {
         expect(find.text("How's everyone doing?"), findsOneWidget);
       });
 
-  testWidgets('My Stats hub card opens the My Stats screen',
-          (WidgetTester tester) async {
-        await tester.pumpWidget(const MaterialApp(home: HubScreen()));
-        await tester.tap(find.text('My Stats'));
-        await tester.pumpAndSettle();
-
-        expect(find.byType(MyStatsScreen), findsOneWidget);
-        expect(find.text('Coming soon 👀'), findsNothing);
-      });
-
   testWidgets('Ranks tab on the circle home opens the leaderboard',
           (WidgetTester tester) async {
         tester.view.physicalSize = const Size(1170, 2532);
@@ -363,25 +373,6 @@ void main() {
 
         expect(find.byType(LeaderboardScreen), findsOneWidget);
         expect(find.text('This week'), findsOneWidget);
-      });
-
-  testWidgets('Leaderboard hub card opens the leaderboard',
-          (WidgetTester tester) async {
-        await tester.pumpWidget(const MaterialApp(home: HubScreen()));
-        await tester.tap(find.text('Leaderboard'));
-        await tester.pumpAndSettle();
-
-        expect(find.byType(LeaderboardScreen), findsOneWidget);
-      });
-
-  testWidgets('Hub shows all three destinations',
-          (WidgetTester tester) async {
-        await tester.pumpWidget(const MaterialApp(home: HubScreen()));
-        await tester.pump();
-
-        expect(find.text('My Stats'), findsOneWidget);
-        expect(find.text("Friends' Stats"), findsOneWidget);
-        expect(find.text('Leaderboard'), findsOneWidget);
       });
 
   testWidgets('Bell opens notifications, filters, and clears the dot',

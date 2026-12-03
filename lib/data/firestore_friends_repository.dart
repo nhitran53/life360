@@ -24,6 +24,10 @@ class FirestoreFriendsRepository implements FriendsRepository {
   /// Most results a username search returns.
   static const searchLimit = 20;
 
+  /// Upper-bound sentinel above every allowed username character; appended to
+  /// a prefix it bounds all usernames that start with that prefix.
+  static const _prefixUpperBound = '\uf8ff';
+
   CollectionReference<Map<String, dynamic>> get _friendships =>
       _db.collection('friendships');
   CollectionReference<Map<String, dynamic>> get _users =>
@@ -95,7 +99,7 @@ class FirestoreFriendsRepository implements FriendsRepository {
     if (q.length < 2) return const [];
     final snap = await _users
         .where('username', isGreaterThanOrEqualTo: q)
-        .where('username', isLessThan: '$q')
+        .where('username', isLessThan: '$q$_prefixUpperBound')
         .limit(searchLimit + 1) // +1 in case one of them is you
         .get();
     return snap.docs
@@ -104,6 +108,35 @@ class FirestoreFriendsRepository implements FriendsRepository {
         .take(searchLimit)
         .toList()
       ..sort((a, b) => a.displayName.compareTo(b.displayName));
+  }
+
+  @override
+  Future<UserProfile?> findByEmail(String email) async {
+    final wanted = normalizeEmail(email);
+    if (!looksLikeEmail(wanted)) return null;
+    final claim = await _db.collection('emails').doc(wanted).get();
+    final uid = claim.data()?['uid'];
+    return uid is String ? userById(uid) : null;
+  }
+
+  /// How many of the newest accounts [suggestions] looks through.
+  static const suggestionPool = 30;
+
+  @override
+  Future<List<UserProfile>> suggestions({int limit = 8}) async {
+    final taken = {
+      _me.id,
+      for (final f in await _mine()) f.otherUserId(_me.id),
+    };
+    final snap = await _users
+        .orderBy('createdAt', descending: true)
+        .limit(suggestionPool)
+        .get();
+    return snap.docs
+        .where((d) => !taken.contains(d.id))
+        .map(_profile)
+        .take(limit)
+        .toList();
   }
 
   @override

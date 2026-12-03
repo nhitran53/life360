@@ -87,7 +87,7 @@ class _ChunkySurfaceState extends State<ChunkySurface> {
             decoration: BoxDecoration(
               color: widget.color,
               borderRadius: radius,
-              border: border == null ? null : Border.all(color: border, width: 2),
+              border: border == null ? null : Border.all(color: border),
             ),
             child: widget.child,
           ),
@@ -148,7 +148,7 @@ class ChunkyButton extends StatelessWidget {
     required this.onPressed,
     this.color = AppColors.primary,
     this.edgeColor = AppColors.primaryDark,
-    this.foregroundColor = Colors.white,
+    this.foregroundColor = AppColors.onPrimary,
     this.icon,
     this.expand = true,
   });

@@ -17,6 +17,10 @@ enum AccountStatus {
   /// Signed in, but hasn't picked a username yet.
   needsProfile,
   ready,
+
+  /// Signed in, but the profile couldn't be loaded (offline, server error).
+  /// [AccountSession.retry] tries again.
+  loadFailed,
 }
 
 /// Who's signed in and their profile. The app listens to this to decide
@@ -28,6 +32,7 @@ class AccountSession extends ChangeNotifier {
     this.friendsFor,
     this.sharingFor,
     this.statsDb,
+    this.practiceMode = false,
   }) {
     _sub = auth.authStateChanges().listen(_onAuthChanged);
   }
@@ -46,6 +51,10 @@ class AccountSession extends ChangeNotifier {
   /// Where daily stats are published and friends' are read. Null (mock
   /// accounts) means stats stay on the device and friends' are mock data.
   final FirebaseFirestore? statsDb;
+
+  /// True when accounts are only kept on this device because Firebase isn't
+  /// set up for the platform. The welcome and sign-in screens say so.
+  final bool practiceMode;
 
   FriendsRepository? _friends;
   SharingRepository? _sharing;
@@ -73,6 +82,13 @@ class AccountSession extends ChangeNotifier {
   DailyGoals _goals = const DailyGoals();
   DailyGoals get goals => _goals;
 
+  bool _deleteUnfinished = false;
+
+  /// [deleteAccount] removed the data but not the login (e.g. Firebase
+  /// wanted a fresh sign-in). Onboarding explains this and offers to try
+  /// again. Cleared when someone else signs in or the user signs out.
+  bool get deleteUnfinished => _deleteUnfinished;
+
   /// Bumped on every auth change so a slow profile load for an old user
   /// can't overwrite a newer one.
   var _generation = 0;
@@ -80,6 +96,7 @@ class AccountSession extends ChangeNotifier {
 
   Future<void> _onAuthChanged(AuthUser? user) async {
     final generation = ++_generation;
+    if (user?.uid != _user?.uid) _deleteUnfinished = false;
     _user = user;
     if (user == null) {
       _profile = null;
@@ -89,14 +106,52 @@ class AccountSession extends ChangeNotifier {
       _set(AccountStatus.signedOut);
       return;
     }
-    final profile = await profiles.profileFor(user.uid);
-    final goals = await profiles.goalsFor(user.uid);
+    final UserProfile? profile;
+    final DailyGoals goals;
+    try {
+      profile = await profiles.profileFor(user.uid);
+      goals = await profiles.goalsFor(user.uid);
+    } on Exception catch (e) {
+      if (generation != _generation || _disposed) return;
+      // Only the kind of failure: the details could identify the user.
+      debugPrint('Loading the profile failed: ${e.runtimeType}');
+      _profile = null;
+      _friends = null;
+      _sharing = null;
+      _goals = const DailyGoals();
+      _set(AccountStatus.loadFailed);
+      return;
+    }
     if (generation != _generation || _disposed) return;
     _profile = profile;
     _friends = profile == null ? null : friendsFor?.call(profile);
     _sharing = profile == null ? null : sharingFor?.call(profile);
     _goals = goals;
     _set(profile == null ? AccountStatus.needsProfile : AccountStatus.ready);
+    // Also fills in accounts made before emails were saved.
+    if (profile != null) unawaited(_saveEmail(user));
+  }
+
+  /// Saves the sign-in email with the profile so friends can find you by
+  /// it. A failure here shouldn't block the app, so it's only logged.
+  Future<void> _saveEmail(AuthUser user) async {
+    final email = user.email;
+    if (email == null) return;
+    try {
+      await profiles.saveEmail(user.uid, email);
+    } on Exception catch (e) {
+      // Only the kind of failure: the details could identify the user.
+      debugPrint('Saving the email failed: ${e.runtimeType}');
+    }
+  }
+
+  /// Loads the signed-in user's profile again after
+  /// [AccountStatus.loadFailed]. Shows [AccountStatus.loading] meanwhile.
+  /// Does nothing in any other state.
+  Future<void> retry() async {
+    if (_status != AccountStatus.loadFailed) return;
+    _set(AccountStatus.loading);
+    await _onAuthChanged(_user);
   }
 
   void _set(AccountStatus status) {
@@ -125,6 +180,7 @@ class AccountSession extends ChangeNotifier {
     _sharing = sharingFor?.call(profile);
     _goals = goals;
     _set(AccountStatus.ready);
+    unawaited(_saveEmail(user));
   }
 
   Future<void> updateGoals(DailyGoals goals) async {
@@ -142,6 +198,14 @@ class AccountSession extends ChangeNotifier {
   ///
   /// Checks for a recent sign-in first, so a refused delete can't leave an
   /// account whose data is already gone.
+  ///
+  /// The data goes first because the security rules need the user signed
+  /// in to delete it. If either step still fails (offline, or the server
+  /// disagrees about the recent sign-in), the profile is loaded again
+  /// before the error is rethrown, so the session never keeps showing a
+  /// profile that no longer exists: it drops to
+  /// [AccountStatus.needsProfile] if the data is gone, or
+  /// [AccountStatus.loadFailed] if it can't tell.
   Future<void> deleteAccount() async {
     final user = _user;
     if (user == null) return;
@@ -151,8 +215,21 @@ class AccountSession extends ChangeNotifier {
         'For safety, log out and back in, then try again.',
       );
     }
-    await profiles.deleteProfile(user.uid);
-    await auth.deleteAccount();
+    try {
+      await profiles.deleteProfile(user.uid);
+      await auth.deleteAccount();
+    } on Exception catch (e) {
+      // Only the kind of failure: the details could identify the user.
+      debugPrint('Deleting the account failed: ${e.runtimeType}');
+      if (!_disposed && _user?.uid == user.uid) {
+        await _onAuthChanged(_user);
+        if (!_disposed && _status == AccountStatus.needsProfile) {
+          _deleteUnfinished = true;
+          notifyListeners();
+        }
+      }
+      rethrow;
+    }
   }
 
   @override

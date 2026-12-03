@@ -17,10 +17,17 @@ import 'health_source.dart';
 /// Needs a real device or emulator with a health store; the logic that can be
 /// unit-tested lives in `health_aggregation.dart`.
 class HealthPackageSource implements HealthSource {
-  HealthPackageSource({Health? health}) : _health = health ?? Health();
+  HealthPackageSource({Health? health, bool? isIOS})
+    : _health = health ?? Health(),
+      _isIOS = isIOS ?? Platform.isIOS;
 
   final Health _health;
+  final bool _isIOS;
   bool _configured = false;
+
+  /// Most days whose platform queries are in flight at once in
+  /// [fetchDailyStats] (each day makes up to two calls).
+  static const maxConcurrentDays = 8;
 
   static const _sleepStageTypes = [
     HealthDataType.SLEEP_ASLEEP,
@@ -57,14 +64,14 @@ class HealthPackageSource implements HealthSource {
   }
 
   @override
-  String get displayName => Platform.isIOS ? 'Apple Health' : 'Health Connect';
+  String get displayName => _isIOS ? 'Apple Health' : 'Health Connect';
 
   @override
   Future<void> openInstallPage() => _health.installHealthConnect();
 
   @override
   Future<HealthAvailability> availability() async {
-    if (Platform.isIOS) return HealthAvailability.available;
+    if (_isIOS) return HealthAvailability.available;
     if (!Platform.isAndroid) return HealthAvailability.unsupported;
     return switch (await _health.getHealthConnectSdkStatus()) {
       HealthConnectSdkStatus.sdkAvailable => HealthAvailability.available,
@@ -79,13 +86,21 @@ class HealthPackageSource implements HealthSource {
     await _ensureConfigured();
     final types = [for (final m in readableMetrics) ..._typesFor(m)];
     try {
-      await _health.requestAuthorization(
+      final completed = await _health.requestAuthorization(
         types,
         permissions: List.filled(types.length, HealthDataAccess.READ),
       );
-    } catch (_) {
-      // The request can fail (e.g. the permission screen cannot open). The
-      // per-metric check below still reports what was actually granted.
+      // On iOS the plugin reports true whenever HealthKit handled the request,
+      // whatever the user chose (read denials are invisible), and false only
+      // when HealthKit itself refused it, i.e. no entitlement (sideloaded
+      // build) or no Health store on the device.
+      if (_isIOS && !completed) throw const HealthUnavailableInBuild();
+    } on HealthUnavailableInBuild {
+      rethrow;
+    } on Object {
+      // Any failure is fine here (the plugin isn't consistent about what it
+      // throws), e.g. the permission screen cannot open. The per-metric check
+      // below still reports what was actually granted.
     }
     return _currentPermissions();
   }
@@ -143,34 +158,77 @@ class HealthPackageSource implements HealthSource {
       );
     }
 
-    final result = <DailyStats>[];
-    for (
-      var day = first;
-      !day.isAfter(last);
-      day = DateTime(day.year, day.month, day.day + 1)
-    ) {
-      final next = DateTime(day.year, day.month, day.day + 1);
-      final stats = DailyStats(
-        userId: userId,
-        date: day,
-        // Platform aggregates merge overlapping sources (phone plus watch),
-        // so steps and calories are never summed from raw samples here.
-        steps: readable.contains(StatMetric.steps)
-            ? await _health.getTotalStepsInInterval(day, next) ?? 0
-            : 0,
-        activeCalories: readable.contains(StatMetric.calories)
-            ? await _activeCalories(day, next)
-            : 0,
-        sleepMinutes: readable.contains(StatMetric.sleep)
-            ? sleepMinutesForDay(intervals, day)
-            : 0,
-        workoutMinutes: readable.contains(StatMetric.workout)
-            ? workoutMinutesForDay(intervals, day)
-            : 0,
-      );
-      if (_hasData(stats)) result.add(stats);
+    // Days are independent platform queries, so a bounded number run at once
+    // (a long range would otherwise flood the platform channel). Results are
+    // stored by index, so the output stays in date order; the first failure
+    // is rethrown as is.
+    final days = <DateTime>[
+      for (
+        var day = first;
+        !day.isAfter(last);
+        day = DateTime(day.year, day.month, day.day + 1)
+      )
+        day,
+    ];
+    final stats = List<DailyStats?>.filled(days.length, null);
+    var nextIndex = 0;
+    var failed = false;
+    Future<void> worker() async {
+      // After a failure the other workers stop starting new days.
+      while (!failed && nextIndex < days.length) {
+        final index = nextIndex++;
+        try {
+          stats[index] = await _dayStats(
+            userId,
+            days[index],
+            readable: readable,
+            intervals: intervals,
+          );
+        } on Object {
+          failed = true;
+          rethrow;
+        }
+      }
     }
-    return result;
+
+    await Future.wait([
+      for (var i = 0; i < maxConcurrentDays && i < days.length; i++) worker(),
+    ]);
+    return [
+      for (final day in stats)
+        if (_hasData(day!)) day,
+    ];
+  }
+
+  Future<DailyStats> _dayStats(
+    String userId,
+    DateTime day, {
+    required Set<StatMetric> readable,
+    required List<HealthInterval> intervals,
+  }) async {
+    final next = DateTime(day.year, day.month, day.day + 1);
+    // Platform aggregates merge overlapping sources (phone plus watch), so
+    // steps and calories are never summed from raw samples here.
+    final totals = await Future.wait([
+      readable.contains(StatMetric.steps)
+          ? _health.getTotalStepsInInterval(day, next).then((v) => v ?? 0)
+          : Future.value(0),
+      readable.contains(StatMetric.calories)
+          ? _activeCalories(day, next)
+          : Future.value(0),
+    ]);
+    return DailyStats(
+      userId: userId,
+      date: day,
+      steps: totals[0],
+      activeCalories: totals[1],
+      sleepMinutes: readable.contains(StatMetric.sleep)
+          ? sleepMinutesForDay(intervals, day)
+          : 0,
+      workoutMinutes: readable.contains(StatMetric.workout)
+          ? workoutMinutesForDay(intervals, day)
+          : 0,
+    );
   }
 
   bool _hasData(DailyStats s) =>

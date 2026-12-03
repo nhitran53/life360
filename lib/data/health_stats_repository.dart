@@ -1,8 +1,11 @@
+import 'package:flutter/foundation.dart';
+
 import '../models/models.dart';
 import 'connectable_stats_repository.dart';
 import 'friends_repository.dart';
 import 'health/health_connection_store.dart';
 import 'health/health_source.dart';
+import 'health/switchable_health_source.dart';
 import 'stats_repository.dart';
 
 /// [StatsRepository] that serves the current user's stats from a
@@ -79,14 +82,22 @@ class HealthStatsRepository implements ConnectableStatsRepository {
   Future<bool> _sync(
     Future<HealthPermissionResult> Function() permissions,
   ) async {
-    _availability = await _source.availability();
-    if (_availability != HealthAvailability.available) {
+    try {
+      _availability = await _source.availability();
+      if (_availability != HealthAvailability.available) {
+        _permissions = null;
+        _connected = false;
+      } else {
+        _permissions = await permissions();
+        _connected = _permissions!.anyReadable;
+        if (_connected) _lastSyncedAt = _clock();
+      }
+    } on HealthUnavailableInBuild {
+      // The source positively identified that this build can't use the
+      // store. Any other failure propagates to the caller unchanged.
+      _availability = HealthAvailability.blockedInBuild;
       _permissions = null;
       _connected = false;
-    } else {
-      _permissions = await permissions();
-      _connected = _permissions!.anyReadable;
-      if (_connected) _lastSyncedAt = _clock();
     }
     await _remember(_connected);
     onSynced?.call();
@@ -110,7 +121,9 @@ class HealthStatsRepository implements ConnectableStatsRepository {
     try {
       if (_connected || !await _store.loadConnected()) return;
       await _sync(_source.checkPermissions);
-    } catch (_) {
+    } on Object {
+      // Restoring at launch must never crash the app, whatever the plugin
+      // or store throws.
       // Never surface the error text: it could carry health details.
     }
   }
@@ -124,11 +137,45 @@ class HealthStatsRepository implements ConnectableStatsRepository {
     await _remember(false);
   }
 
+  @override
+  List<HealthSourceOption> get sourceOptions => switch (_source) {
+    SwitchableHealthSource(:final options) => options,
+    _ => const [],
+  };
+
+  @override
+  String? get selectedSourceId => switch (_source) {
+    SwitchableHealthSource(:final selected) => selected.id,
+    _ => null,
+  };
+
+  @override
+  Future<void> selectSource(String id) async {
+    final source = _source;
+    if (source is! SwitchableHealthSource) {
+      throw StateError('This repository has a single fixed source');
+    }
+    // Validate first so a bad id leaves the current connection alone.
+    final option = source.options.where((o) => o.id == id).firstOrNull;
+    if (option == null || !option.isAvailable) {
+      throw ArgumentError.value(id, 'id', 'Not a usable source option');
+    }
+    await disconnect();
+    _availability = null;
+    // shortcut: the choice isn't saved, so a restart goes back to the default
+    // source (Takeout in debug builds, else the platform's).
+    source.select(id);
+  }
+
   /// Persists the flag. A broken store must not break connecting.
   Future<void> _remember(bool connected) async {
     try {
       await _store.saveConnected(connected);
-    } catch (_) {}
+    } on Object catch (e) {
+      // Best effort, whatever the store throws: the user just reconnects
+      // next launch. Log the type only, no details.
+      debugPrint('Saving the health connection failed: ${e.runtimeType}');
+    }
   }
 
   /// Sends the user to the store to install or update the health app.
@@ -155,7 +202,7 @@ class HealthStatsRepository implements ConnectableStatsRepository {
     if (!await _usesHealth(userId)) {
       return _fallback.weeklySummary(userId, weekOf: weekOf);
     }
-    final weekStart = startOfWeek(weekOf ?? DateTime.now());
+    final weekStart = startOfWeek(weekOf ?? _clock());
     final days = await _source.fetchDailyStats(
       userId,
       from: weekStart,
@@ -188,18 +235,22 @@ class HealthStatsRepository implements ConnectableStatsRepository {
     Iterable<String>? userIds,
   ) async {
     final me = await _friends.currentUser();
-    final others = <UserProfile>[];
+    final List<UserProfile> others;
     if (userIds == null) {
-      others.addAll(await _friends.friends());
+      others = await _friends.friends();
     } else {
-      for (final id in userIds.toSet()) {
-        final user = await _friends.userById(id);
-        if (user != null && user.id != me.id) others.add(user);
-      }
+      final found = await Future.wait([
+        for (final id in userIds.toSet()) _friends.userById(id),
+      ]);
+      others = [
+        for (final user in found)
+          if (user != null && user.id != me.id) user,
+      ];
     }
-    return {
-      for (final p in [me, ...others])
-        p: await weeklySummary(p.id, weekOf: weekOf),
-    };
+    final people = [me, ...others];
+    final summaries = await Future.wait([
+      for (final p in people) weeklySummary(p.id, weekOf: weekOf),
+    ]);
+    return {for (var i = 0; i < people.length; i++) people[i]: summaries[i]};
   }
 }

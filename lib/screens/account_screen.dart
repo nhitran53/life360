@@ -2,9 +2,9 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../data/account_session.dart';
-import '../data/auth_repository.dart';
 import '../theme/app_colors.dart';
 import '../widgets/chunky.dart';
+import '../widgets/delete_account.dart';
 
 // ---------------------------------------------------------------------------
 // ACCOUNT — your profile, friend code, sign out and delete account.
@@ -21,52 +21,29 @@ class _AccountScreenState extends State<AccountScreen> {
   bool _busy = false;
 
   Future<void> _signOut() async {
-    setState(() => _busy = true);
-    await AccountScope.of(context).signOut();
-  }
-
-  Future<void> _delete() async {
     final session = AccountScope.of(context);
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('Delete your account?'),
-        content: const Text(
-          'Your profile, friends, goals and shared stats will be removed. '
-          "This can't be undone.",
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context, false),
-            child: const Text('Cancel'),
-          ),
-          TextButton(
-            onPressed: () => Navigator.pop(context, true),
-            style: TextButton.styleFrom(foregroundColor: AppColors.redText),
-            child: const Text('Delete'),
-          ),
-        ],
-      ),
-    );
-    if (confirmed != true || !mounted) return;
-
     setState(() => _busy = true);
     try {
-      await session.deleteAccount();
-    } on AuthException catch (e) {
-      if (!mounted) return;
-      setState(() => _busy = false);
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-            e.code == AuthException.requiresRecentLogin
-                ? 'For safety, log out and back in, then try again.'
-                : e.message,
-          ),
-        ),
-      );
+      await session.signOut();
+    } on Exception catch (e) {
+      debugPrint('Signing out failed: ${e.runtimeType}');
+      _showError("Couldn't log you out. Check your connection and try again.");
+    } finally {
+      if (mounted) setState(() => _busy = false);
     }
   }
+
+  void _showError(String message) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(content: Text(message)));
+  }
+
+  Future<void> _delete() => confirmAndDeleteAccount(
+    context,
+    onBusy: (busy) => setState(() => _busy = busy),
+  );
 
   @override
   Widget build(BuildContext context) {

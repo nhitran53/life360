@@ -12,12 +12,15 @@ import '../theme/circle_colors.dart';
 import '../widgets/circle_widgets.dart';
 import '../widgets/family_switcher.dart';
 import 'friends_stats_screen.dart';
+import 'invite_people_sheet.dart';
 import 'leaderboard_screen.dart';
 import 'member_detail_screen.dart';
 import 'my_stats_screen.dart';
 import 'notifications_screen.dart';
 import 'nudge_screen.dart';
 import 'privacy_screen.dart';
+
+part 'circle/pulse_map.dart';
 
 // ---------------------------------------------------------------------------
 // CIRCLE — tab shell (Circle / Ranks / Nudges / Privacy) + the Circle home:
@@ -33,6 +36,7 @@ class CircleScreen extends StatefulWidget {
     this.initialTab = CircleTab.circle,
     this.services,
     this.familyStore,
+    @visibleForTesting this.createServices = AppServices.defaults,
   });
 
   final CircleTab initialTab;
@@ -42,6 +46,9 @@ class CircleScreen extends StatefulWidget {
 
   /// Defaults to [FamilyStore.instance].
   final FamilyStore? familyStore;
+
+  /// Makes the services this screen owns when [services] is null.
+  final AppServices Function() createServices;
 
   @override
   State<CircleScreen> createState() => _CircleScreenState();
@@ -59,8 +66,12 @@ class _CircleScreenState extends State<CircleScreen> {
   /// Every family you belong to, plus any you create this session.
   late final FamilyStore _store = widget.familyStore ?? FamilyStore.instance;
 
-  /// Created on first use so My Stats keeps one connection per Circle visit.
-  late final AppServices _services = widget.services ?? AppServices.defaults();
+  /// Made on first use when none was passed, so My Stats keeps one
+  /// connection per Circle visit. Ours to dispose; passed-in services are not.
+  AppServices? _ownServices;
+
+  AppServices get _services =>
+      widget.services ?? (_ownServices ??= widget.createServices());
 
   /// The one the Circle home is showing.
   late CircleFamily _family = _store.families.first;
@@ -74,10 +85,8 @@ class _CircleScreenState extends State<CircleScreen> {
   Future<void> _openNotifications() async {
     await Navigator.of(context).push(
       MaterialPageRoute<void>(
-        builder: (_) => NotificationsScreen(
-          unreadIds: {..._unread},
-          onNudgeBack: _nudge,
-        ),
+        builder: (_) =>
+            NotificationsScreen(unreadIds: {..._unread}, onNudgeBack: _nudge),
       ),
     );
     // Seen them all now.
@@ -126,6 +135,7 @@ class _CircleScreenState extends State<CircleScreen> {
           friends: _services.friends,
           stats: _services.stats,
           screenTimeLog: _services.screenTime,
+          onScreenTimeSaved: _services.syncNow,
           // Your own goals once you're signed in.
           goals: AccountScope.maybeOf(context)?.goals ?? const DailyGoals(),
         ),
@@ -142,6 +152,14 @@ class _CircleScreenState extends State<CircleScreen> {
           sharing: _services.sharing,
         ),
       ),
+    );
+  }
+
+  void _invitePeople() {
+    showInvitePeopleSheet(
+      context,
+      friends: _services.friends,
+      familyName: _family.name,
     );
   }
 
@@ -163,6 +181,23 @@ class _CircleScreenState extends State<CircleScreen> {
         ),
       ),
     );
+  }
+
+  @override
+  void didUpdateWidget(CircleScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    // Passed-in services replace the ones we made; release ours. Going back
+    // to null makes fresh ones on next use, never reusing the disposed set.
+    if (widget.services != null) {
+      _ownServices?.dispose();
+      _ownServices = null;
+    }
+  }
+
+  @override
+  void dispose() {
+    _ownServices?.dispose();
+    super.dispose();
   }
 
   @override
@@ -188,6 +223,7 @@ class _CircleScreenState extends State<CircleScreen> {
               onNudge: _nudge,
               onOpenMyStats: _openMyStats,
               onOpenFriendsStats: _openFriendsStats,
+              onInvite: _invitePeople,
               hasUnread: _unread.isNotEmpty,
               onOpenNotifications: _openNotifications,
             ),
@@ -212,6 +248,7 @@ class _CircleHome extends StatelessWidget {
     required this.onNudge,
     required this.onOpenMyStats,
     required this.onOpenFriendsStats,
+    required this.onInvite,
     required this.hasUnread,
     required this.onOpenNotifications,
   });
@@ -222,6 +259,7 @@ class _CircleHome extends StatelessWidget {
   final VoidCallback onSwitchFamily;
   final VoidCallback onOpenMyStats;
   final VoidCallback onOpenFriendsStats;
+  final VoidCallback onInvite;
   final ValueChanged<CircleMember> onOpenMember;
   final ValueChanged<CircleMember> onNudge;
 
@@ -254,9 +292,16 @@ class _CircleHome extends StatelessWidget {
             label: "Friends' stats",
             onTap: onOpenFriendsStats,
           ),
+          const SizedBox(height: 8),
+          _CircleLink(
+            key: const ValueKey('invite-people-button'),
+            icon: Icons.person_add_alt_1_rounded,
+            label: 'Invite people',
+            onTap: onInvite,
+          ),
           if (family.listMembers.isEmpty) ...[
             const SizedBox(height: 14),
-            _EmptyFamily(name: family.name),
+            _EmptyFamily(name: family.name, onInvite: onInvite),
           ],
           for (final member in family.listMembers) ...[
             SizedBox(height: member == family.listMembers.first ? 14 : 8),
@@ -278,6 +323,7 @@ class _CircleHome extends StatelessWidget {
 
 class _CircleLink extends StatelessWidget {
   const _CircleLink({
+    super.key,
     required this.icon,
     required this.label,
     required this.onTap,
@@ -309,7 +355,7 @@ class _CircleLink extends StatelessWidget {
                   color: AppColors.primary,
                   shape: BoxShape.circle,
                 ),
-                child: Icon(icon, size: 19, color: Colors.white),
+                child: Icon(icon, size: 19, color: AppColors.onPrimary),
               ),
               const SizedBox(width: 12),
               Expanded(
@@ -451,253 +497,6 @@ class _Header extends StatelessWidget {
 }
 
 // ---------------------------------------------------------------------------
-// PULSE MAP — rings with members placed around "You"
-// ---------------------------------------------------------------------------
-
-class _PulseMap extends StatelessWidget {
-  const _PulseMap({required this.members});
-
-  /// Placed around "You" in order; the map has room for [_spots].length.
-  final List<CircleMember> members;
-
-  /// Where members sit, straight from the 342×248 design frame.
-  static const _spots = [
-    Offset(48, 24),
-    Offset(248, 40),
-    Offset(58, 160),
-    Offset(262, 128),
-  ];
-
-  @override
-  Widget build(BuildContext context) {
-    final placed = [
-      for (var i = 0; i < members.length && i < _spots.length; i++)
-        (member: members[i], spot: _spots[i]),
-    ];
-
-    return Container(
-      height: 248,
-      clipBehavior: Clip.antiAlias,
-      decoration: BoxDecoration(
-        color: AppColors.primarySoft,
-        borderRadius: BorderRadius.circular(24),
-        border: Border.all(color: AppColors.primary, width: _outline + 0.5),
-      ),
-      alignment: Alignment.center,
-      child: SizedBox(
-        width: 342,
-        height: 248,
-        child: Stack(
-          clipBehavior: Clip.none,
-          children: [
-            _svgAt('ring_outer', left: 63, top: 16, size: 216),
-            _svgAt('ring_middle', left: 99, top: 52, size: 144),
-            _svgAt('ring_inner', left: 135, top: 88, size: 72),
-            // Soft red glow behind anyone with a high heart rate.
-            for (final (:member, :spot) in placed)
-              if (member.highHeartRate) ...[
-                _svgAt('glow_outer',
-                    left: spot.dx - 8, top: spot.dy - 6, size: 68),
-                _svgAt('glow_inner', left: spot.dx, top: spot.dy + 2, size: 52),
-              ],
-            const Positioned(
-              left: 145,
-              top: 92,
-              child: _MapMember(
-                initial: 'You',
-                color: CircleColors.avatarYou,
-                size: 52,
-                badge: _HeartBadge(bpm: circleYouBpm),
-              ),
-            ),
-            for (final (:member, :spot) in placed)
-              Positioned(
-                left: spot.dx,
-                top: spot.dy,
-                child: _MapMember(
-                  initial: member.initial,
-                  color: member.color,
-                  ringColor: member.highHeartRate
-                      ? CircleColors.alert
-                      : member.idle
-                      ? CircleColors.idle
-                      : AppColors.primarySoft,
-                  badge: member.idle
-                      ? _TextBadge(
-                    text: member.idleFor == null
-                        ? 'idle'
-                        : 'idle ${member.idleFor}',
-                  )
-                      : _HeartBadge(
-                    bpm: member.bpm,
-                    alert: member.highHeartRate,
-                  ),
-                ),
-              ),
-            const Positioned(left: 178, top: 213, child: _LiveChip()),
-          ],
-        ),
-      ),
-    );
-  }
-
-  static Widget _svgAt(
-      String name, {
-        required double left,
-        required double top,
-        required double size,
-      }) {
-    return Positioned(
-      left: left,
-      top: top,
-      child: SvgPicture.asset(
-        '$circleAssets/$name.svg',
-        width: size,
-        height: size,
-      ),
-    );
-  }
-}
-
-class _MapMember extends StatelessWidget {
-  const _MapMember({
-    required this.initial,
-    required this.color,
-    required this.badge,
-    this.size = 44,
-    this.ringColor = AppColors.primarySoft,
-  });
-
-  final String initial;
-  final Color color;
-  final Widget badge;
-  final double size;
-  final Color ringColor;
-
-  @override
-  Widget build(BuildContext context) {
-    return Column(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        MemberAvatar(
-          initial: initial,
-          color: color,
-          size: size,
-          fontSize: size > 44 ? 17 : 14,
-          ringColor: ringColor,
-        ),
-        const SizedBox(height: 4),
-        badge,
-      ],
-    );
-  }
-}
-
-class _HeartBadge extends StatelessWidget {
-  const _HeartBadge({required this.bpm, this.alert = false});
-
-  final int bpm;
-
-  /// Red pill for a high heart rate.
-  final bool alert;
-
-  @override
-  Widget build(BuildContext context) {
-    return _Pill(
-      color: alert ? CircleColors.alert : CircleColors.surface,
-      children: [
-        SvgPicture.asset(
-          '$circleAssets/${alert ? 'icon_heart_white' : 'icon_heart'}.svg',
-          width: 10,
-          height: 10,
-        ),
-        const SizedBox(width: 3),
-        Text(
-          '$bpm',
-          style: TextStyle(
-            fontSize: 12,
-            fontWeight: FontWeight.w800,
-            color: alert ? Colors.white : CircleColors.heart,
-          ),
-        ),
-      ],
-    );
-  }
-}
-
-class _TextBadge extends StatelessWidget {
-  const _TextBadge({required this.text});
-
-  final String text;
-
-  @override
-  Widget build(BuildContext context) {
-    return _Pill(
-      color: CircleColors.surface,
-      children: [
-        Text(
-          text,
-          style: const TextStyle(
-            fontSize: 12,
-            fontWeight: FontWeight.w800,
-            color: CircleColors.secondary,
-          ),
-        ),
-      ],
-    );
-  }
-}
-
-class _Pill extends StatelessWidget {
-  const _Pill({required this.color, required this.children});
-
-  final Color color;
-  final List<Widget> children;
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-      decoration: BoxDecoration(
-        color: color,
-        borderRadius: BorderRadius.circular(10),
-      ),
-      child: Row(mainAxisSize: MainAxisSize.min, children: children),
-    );
-  }
-}
-
-class _LiveChip extends StatelessWidget {
-  const _LiveChip();
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-      decoration: BoxDecoration(
-        color: CircleColors.surface,
-        borderRadius: BorderRadius.circular(12),
-      ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          SvgPicture.asset('$circleAssets/live_dot.svg', width: 7, height: 7),
-          const SizedBox(width: 6),
-          const Text(
-            'Live · synced 1 min ago',
-            style: TextStyle(
-              fontSize: 11,
-              fontWeight: FontWeight.w700,
-              color: CircleColors.liveText,
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-// ---------------------------------------------------------------------------
 // TOGETHER TODAY — combined steps vs. goal
 // ---------------------------------------------------------------------------
 
@@ -716,76 +515,84 @@ class _TogetherToday extends StatelessWidget {
       color: CircleColors.secondary,
     );
 
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
-      decoration: BoxDecoration(
-        color: CircleColors.surface,
-        borderRadius: BorderRadius.circular(20),
-        border: Border.all(color: AppColors.primarySoft, width: _outline),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              const Flexible(
-                child: Text(
-                  'Together today',
-                  style: label,
-                  overflow: TextOverflow.ellipsis,
+    return Semantics(
+      container: true,
+      label:
+          'Together today: ${formatNumber(steps)} of '
+          '${formatNumber(goal)} steps, '
+          '${steps >= goal ? 'goal hit' : '${(progress * 100).round()}%'}',
+      excludeSemantics: true,
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+        decoration: BoxDecoration(
+          color: CircleColors.surface,
+          borderRadius: BorderRadius.circular(20),
+          border: Border.all(color: AppColors.primarySoft, width: _outline),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                const Flexible(
+                  child: Text(
+                    'Together today',
+                    style: label,
+                    overflow: TextOverflow.ellipsis,
+                  ),
                 ),
-              ),
-              const SizedBox(width: 8),
-              Text('Goal ${formatNumber(goal)}', style: label),
-            ],
-          ),
-          const SizedBox(height: 10),
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.baseline,
-            textBaseline: TextBaseline.alphabetic,
-            children: [
-              Text(
-                formatNumber(steps),
-                style: const TextStyle(
-                  fontSize: 26,
-                  fontWeight: FontWeight.w800,
-                  color: CircleColors.ink,
-                ),
-              ),
-              const SizedBox(width: 6),
-              Flexible(
-                child: Text(
-                  'steps · ${(progress * 100).round()}%',
-                  overflow: TextOverflow.ellipsis,
+                const SizedBox(width: 8),
+                Text('Goal ${formatNumber(goal)}', style: label),
+              ],
+            ),
+            const SizedBox(height: 10),
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.baseline,
+              textBaseline: TextBaseline.alphabetic,
+              children: [
+                Text(
+                  formatNumber(steps),
                   style: const TextStyle(
-                    fontSize: 14,
+                    fontSize: 26,
                     fontWeight: FontWeight.w800,
-                    color: AppColors.primaryText,
+                    color: CircleColors.ink,
+                  ),
+                ),
+                const SizedBox(width: 6),
+                Flexible(
+                  child: Text(
+                    'steps · ${(progress * 100).round()}%',
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      fontSize: 14,
+                      fontWeight: FontWeight.w800,
+                      color: AppColors.primaryText,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 10),
+            Container(
+              height: 12,
+              decoration: BoxDecoration(
+                color: AppColors.primaryTint,
+                borderRadius: BorderRadius.circular(6),
+              ),
+              alignment: Alignment.centerLeft,
+              child: FractionallySizedBox(
+                widthFactor: progress,
+                child: Container(
+                  decoration: BoxDecoration(
+                    color: AppColors.primary,
+                    borderRadius: BorderRadius.circular(6),
                   ),
                 ),
               ),
-            ],
-          ),
-          const SizedBox(height: 10),
-          Container(
-            height: 12,
-            decoration: BoxDecoration(
-              color: AppColors.primaryTint,
-              borderRadius: BorderRadius.circular(6),
             ),
-            alignment: Alignment.centerLeft,
-            child: FractionallySizedBox(
-              widthFactor: progress,
-              child: Container(
-                decoration: BoxDecoration(
-                  color: AppColors.primary,
-                  borderRadius: BorderRadius.circular(6),
-                ),
-              ),
-            ),
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }
@@ -796,57 +603,69 @@ class _TogetherToday extends StatelessWidget {
 // ---------------------------------------------------------------------------
 
 class _EmptyFamily extends StatelessWidget {
-  const _EmptyFamily({required this.name});
+  const _EmptyFamily({required this.name, required this.onInvite});
 
   final String name;
+  final VoidCallback onInvite;
 
   @override
   Widget build(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
-      decoration: BoxDecoration(
-        color: CircleColors.surface,
+    return Material(
+      color: CircleColors.surface,
+      shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(18),
-        border: Border.all(color: AppColors.primarySoft, width: _outline),
+        side: const BorderSide(color: AppColors.primarySoft, width: _outline),
       ),
-      child: Row(
-        children: [
-          Container(
-            width: 44,
-            height: 44,
-            alignment: Alignment.center,
-            decoration: const BoxDecoration(
-              color: AppColors.primarySoft,
-              shape: BoxShape.circle,
-            ),
-            child: const CircleSvg('icon_users', size: 16),
-          ),
-          const SizedBox(width: 12),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                const Text(
-                  'Just you so far',
-                  style: TextStyle(
-                    fontSize: 15,
-                    fontWeight: FontWeight.w700,
-                    color: CircleColors.ink,
-                  ),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        key: const ValueKey('empty-family-invite'),
+        onTap: onInvite,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
+          child: Row(
+            children: [
+              Container(
+                width: 44,
+                height: 44,
+                alignment: Alignment.center,
+                decoration: const BoxDecoration(
+                  color: AppColors.primarySoft,
+                  shape: BoxShape.circle,
                 ),
-                const SizedBox(height: 2),
-                Text(
-                  'Invite people to $name to start comparing stats',
-                  style: const TextStyle(
-                    fontSize: 12,
-                    fontWeight: FontWeight.w600,
-                    color: CircleColors.secondary,
-                  ),
+                child: const CircleSvg('icon_users', size: 16),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text(
+                      'Just you so far',
+                      style: TextStyle(
+                        fontSize: 15,
+                        fontWeight: FontWeight.w700,
+                        color: CircleColors.ink,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      'Invite people to $name to start comparing stats',
+                      style: const TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600,
+                        color: CircleColors.secondary,
+                      ),
+                    ),
+                  ],
                 ),
-              ],
-            ),
+              ),
+              const Icon(
+                Icons.person_add_alt_1_rounded,
+                color: AppColors.primaryText,
+              ),
+            ],
           ),
-        ],
+        ),
       ),
     );
   }

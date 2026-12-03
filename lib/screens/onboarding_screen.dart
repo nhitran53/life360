@@ -8,6 +8,7 @@ import '../theme/app_theme.dart';
 import '../theme/stat_colors.dart';
 import '../utils/format.dart';
 import '../widgets/chunky.dart';
+import '../widgets/delete_account.dart';
 
 // ---------------------------------------------------------------------------
 // ONBOARDING — after signing up: name + @username, avatar, daily goals.
@@ -83,25 +84,40 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
   Future<void> _checkName() async {
     final username = normalizeUsername(_username.text);
     final nameError = displayNameProblem(_name.text);
-    var usernameError = usernameProblem(username);
+    final usernameError = usernameProblem(username);
     setState(() {
       _nameError = nameError;
       _usernameError = usernameError;
     });
     if (nameError != null || usernameError != null) return;
 
-    setState(() => _busy = true);
-    final session = AccountScope.of(context);
-    final free = await session.profiles.isUsernameAvailable(username);
-    if (!mounted) return;
     setState(() {
-      _busy = false;
-      if (free) {
-        _step = _Step.avatar;
-      } else {
-        _usernameError = '@$username is taken. Try another one.';
-      }
+      _busy = true;
+      _error = null;
     });
+    final session = AccountScope.of(context);
+    try {
+      final free = await session.profiles.isUsernameAvailable(username);
+      if (!mounted) return;
+      setState(() {
+        if (free) {
+          _step = _Step.avatar;
+        } else {
+          _usernameError = '@$username is taken. Try another one.';
+        }
+      });
+    } on Exception catch (e) {
+      // Offline, timeout or permission denied: say so instead of spinning.
+      debugPrint('Checking the username failed: ${e.runtimeType}');
+      if (!mounted) return;
+      setState(
+        () => _error =
+            "Couldn't check that username. Check your connection and try "
+            'again.',
+      );
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
   }
 
   Future<void> _finish() async {
@@ -123,7 +139,7 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
         _usernameError = e.message;
         _step = _Step.name;
       });
-    } catch (e) {
+    } on Exception catch (e) {
       // Network or server trouble: say so instead of doing nothing.
       debugPrint('Saving the profile failed: ${e.runtimeType}');
       if (!mounted) return;
@@ -246,7 +262,23 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
         helperText: 'Letters, numbers, _ and .',
       ),
     ),
+    const SizedBox(height: 32),
+    if (AccountScope.of(context).deleteUnfinished)
+      _UnfinishedDelete(onFinish: _deleteAccount)
+    else
+      Center(
+        child: TextButton(
+          onPressed: _busy ? null : _deleteAccount,
+          style: TextButton.styleFrom(foregroundColor: AppColors.inkSoft),
+          child: const Text('Delete account'),
+        ),
+      ),
   ];
+
+  Future<void> _deleteAccount() => confirmAndDeleteAccount(
+    context,
+    onBusy: (busy) => setState(() => _busy = busy),
+  );
 
   List<Widget> _avatarStep(TextTheme text) => [
     Text('Pick your look', style: text.headlineMedium),
@@ -387,6 +419,38 @@ class _GoalRow extends StatelessWidget {
                 ? () => onChanged(value + range.step)
                 : null,
           ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Shown when deleting removed the data but not the login.
+class _UnfinishedDelete extends StatelessWidget {
+  const _UnfinishedDelete({required this.onFinish});
+
+  final VoidCallback onFinish;
+
+  @override
+  Widget build(BuildContext context) {
+    final text = Theme.of(context).textTheme;
+    return Container(
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: AppColors.surfaceSunken,
+        borderRadius: BorderRadius.circular(AppRadius.card),
+        border: Border.all(color: AppColors.border),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Text(
+            "Your data is deleted, but your login wasn't deleted yet. "
+            'Finish deleting it, or set up a new profile above.',
+            style: text.bodyMedium,
+          ),
+          const SizedBox(height: 12),
+          ChunkyButton.secondary(label: 'Finish deleting', onPressed: onFinish),
         ],
       ),
     );
