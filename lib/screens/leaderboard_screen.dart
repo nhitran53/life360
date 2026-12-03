@@ -241,13 +241,15 @@ class _LeaderboardScreenState extends State<LeaderboardScreen> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            Padding(
-              padding: const EdgeInsets.fromLTRB(20, 4, 20, 8),
-              child: _ScopeButton(
-                label: _family?.name ?? 'All friends',
-                onTap: _pickFamily,
+            // Nothing to pick from without families (real accounts, for now).
+            if (_familyStore.families.isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(20, 4, 20, 8),
+                child: _ScopeButton(
+                  label: _family?.name ?? 'All friends',
+                  onTap: _pickFamily,
+                ),
               ),
-            ),
             Padding(
               padding: const EdgeInsets.fromLTRB(20, 4, 20, 12),
               child: Row(

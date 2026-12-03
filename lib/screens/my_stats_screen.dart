@@ -3,6 +3,7 @@ import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 
+import '../data/account_session.dart';
 import '../data/connectable_stats_repository.dart';
 import '../data/device_screen_time.dart';
 import '../data/friends_repository.dart';
@@ -447,7 +448,9 @@ class _HeaderChip extends StatelessWidget {
                     Text(
                       caption,
                       overflow: TextOverflow.ellipsis,
-                      style: text.labelMedium?.copyWith(color: AppColors.inkSoft),
+                      style: text.labelMedium?.copyWith(
+                        color: AppColors.inkSoft,
+                      ),
                     ),
                   ],
                 ),

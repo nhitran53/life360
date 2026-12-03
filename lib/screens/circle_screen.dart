@@ -1,16 +1,21 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 
 import '../app_services.dart';
 import '../data/account_session.dart';
 import '../data/family_store.dart';
+import '../data/friend_snapshots.dart';
 import '../data/mock_circle.dart';
 import '../data/mock_notifications.dart';
-import '../models/daily_goals.dart';
+import '../models/models.dart';
 import '../theme/app_colors.dart';
 import '../theme/circle_colors.dart';
 import '../widgets/circle_widgets.dart';
 import '../widgets/family_switcher.dart';
+import '../widgets/friend_widgets.dart';
+import 'friend_detail_screen.dart';
 import 'friends_stats_screen.dart';
 import 'invite_people_sheet.dart';
 import 'leaderboard_screen.dart';
@@ -20,6 +25,7 @@ import 'notifications_screen.dart';
 import 'nudge_screen.dart';
 import 'privacy_screen.dart';
 
+part 'circle/friends_home.dart';
 part 'circle/pulse_map.dart';
 
 // ---------------------------------------------------------------------------
@@ -73,6 +79,9 @@ class _CircleScreenState extends State<CircleScreen> {
   AppServices get _services =>
       widget.services ?? (_ownServices ??= widget.createServices());
 
+  /// Signed in to a real account: show real friends, not the sample family.
+  bool get _real => AccountScope.maybeOf(context)?.usesRealData ?? false;
+
   /// The one the Circle home is showing.
   late CircleFamily _family = _store.families.first;
 
@@ -83,10 +92,13 @@ class _CircleScreenState extends State<CircleScreen> {
   };
 
   Future<void> _openNotifications() async {
+    final real = _real;
     await Navigator.of(context).push(
       MaterialPageRoute<void>(
-        builder: (_) =>
-            NotificationsScreen(unreadIds: {..._unread}, onNudgeBack: _nudge),
+        builder: (_) => real
+            // Nothing real to show until notifications exist (#13).
+            ? const NotificationsScreen(notifications: [])
+            : NotificationsScreen(unreadIds: {..._unread}, onNudgeBack: _nudge),
       ),
     );
     // Seen them all now.
@@ -118,8 +130,9 @@ class _CircleScreenState extends State<CircleScreen> {
             friends: _services.friends,
             stats: _services.stats,
             sharing: _services.sharing,
-            initialFamily: _family,
-            familyStore: _store,
+            // Real accounts have no families yet: rank all your friends.
+            initialFamily: _real ? null : _family,
+            familyStore: _real ? FamilyStore(const []) : _store,
           ),
         ),
       );
@@ -159,7 +172,7 @@ class _CircleScreenState extends State<CircleScreen> {
     showInvitePeopleSheet(
       context,
       friends: _services.friends,
-      familyName: _family.name,
+      familyName: _real ? 'your circle' : _family.name,
     );
   }
 
@@ -202,6 +215,7 @@ class _CircleScreenState extends State<CircleScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final real = _real;
     return Scaffold(
       // Same green family as the home screen.
       backgroundColor: AppColors.primaryTint,
@@ -216,20 +230,34 @@ class _CircleScreenState extends State<CircleScreen> {
             CircleTab.privacy => 2,
           },
           children: [
-            _CircleHome(
-              family: _family,
-              onSwitchFamily: _switchFamily,
-              onOpenMember: _openMember,
-              onNudge: _nudge,
-              onOpenMyStats: _openMyStats,
-              onOpenFriendsStats: _openFriendsStats,
-              onInvite: _invitePeople,
-              hasUnread: _unread.isNotEmpty,
-              onOpenNotifications: _openNotifications,
-            ),
-            NudgeScreen(key: _nudgeKey, initialRecipient: _nudgeRecipient),
+            if (real)
+              _FriendsHome(
+                services: _services,
+                stepsGoal: AccountScope.of(context).goals.steps,
+                onOpenMyStats: _openMyStats,
+                onOpenFriendsStats: _openFriendsStats,
+                onInvite: _invitePeople,
+                onOpenNotifications: _openNotifications,
+              )
+            else
+              _CircleHome(
+                family: _family,
+                onSwitchFamily: _switchFamily,
+                onOpenMember: _openMember,
+                onNudge: _nudge,
+                onOpenMyStats: _openMyStats,
+                onOpenFriendsStats: _openFriendsStats,
+                onInvite: _invitePeople,
+                hasUnread: _unread.isNotEmpty,
+                onOpenNotifications: _openNotifications,
+              ),
+            if (real)
+              _NudgesComingSoon(onOpenFriendsStats: _openFriendsStats)
+            else
+              NudgeScreen(key: _nudgeKey, initialRecipient: _nudgeRecipient),
             PrivacyScreen(
               sharing: _services.sharing,
+              showDemo: !real,
               // Your own settings once signed in (mock "You" otherwise).
               userId: AccountScope.maybeOf(context)?.profile?.id,
             ),

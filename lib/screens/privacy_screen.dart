@@ -38,7 +38,13 @@ const _audiences = [
 ];
 
 class PrivacyScreen extends StatefulWidget {
-  const PrivacyScreen({super.key, this.sharing, this.userId, this.clock});
+  const PrivacyScreen({
+    super.key,
+    this.sharing,
+    this.userId,
+    this.clock,
+    this.showDemo = true,
+  });
 
   /// Where the choices are saved. Defaults to an in-memory mock.
   final SharingRepository? sharing;
@@ -47,6 +53,10 @@ class PrivacyScreen extends StatefulWidget {
   final String? userId;
 
   final DateTime Function()? clock;
+
+  /// Shows the sample Fitbit card and circles. Off for real accounts, where
+  /// neither exists yet.
+  final bool showDemo;
 
   @override
   State<PrivacyScreen> createState() => _PrivacyScreenState();
@@ -108,9 +118,9 @@ class _PrivacyScreenState extends State<PrivacyScreen> {
         .length;
     final signedIn = AccountScope.maybeOf(context) != null;
 
-    void push(Widget page) => Navigator.of(context).push(
-      MaterialPageRoute<void>(builder: (_) => page),
-    );
+    void push(Widget page) =>
+        Navigator.of(context)
+            .push(MaterialPageRoute<void>(builder: (_) => page));
 
     return SingleChildScrollView(
       padding: const EdgeInsets.fromLTRB(24, 20, 24, 32),
@@ -124,13 +134,15 @@ class _PrivacyScreenState extends State<PrivacyScreen> {
           const SizedBox(height: 20),
 
           // 1. Where your stats come from
-          const CircleGroupLabel('Connected device'),
-          _FitbitCard(
-            paused: paused,
-            onManage: () =>
-                showCircleSnack(context, 'Managing Fitbit is coming soon 👀'),
-          ),
-          const SizedBox(height: 22),
+          if (widget.showDemo) ...[
+            const CircleGroupLabel('Connected device'),
+            _FitbitCard(
+              paused: paused,
+              onManage: () =>
+                  showCircleSnack(context, 'Managing Fitbit is coming soon 👀'),
+            ),
+            const SizedBox(height: 22),
+          ],
 
           // 2. Which stats leave your phone
           CircleGroupLabel(
@@ -144,7 +156,9 @@ class _PrivacyScreenState extends State<PrivacyScreen> {
                   leading: CircleEmojiBubble(metric.emoji),
                   title: metric.label,
                   subtitle: _shareSubtitle(metric),
-                  trailing: CircleSwitch(value: !settings.hidden.contains(metric)),
+                  trailing: CircleSwitch(
+                    value: !settings.hidden.contains(metric),
+                  ),
                   toggled: !settings.hidden.contains(metric),
                   onTap: () => _toggle(metric),
                 ),
@@ -154,9 +168,7 @@ class _PrivacyScreenState extends State<PrivacyScreen> {
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 4),
             child: Text(
-              paused
-                  ? 'Paused: friends see none of your stats for now 🔒'
-                  : "Private stats stay off friends' screens and leaderboards 🔒",
+              paused ? 'Paused: friends see none of your stats for now 🔒' : "Private stats stay off friends' screens and leaderboards 🔒",
               style: const TextStyle(
                 fontSize: 12,
                 fontWeight: FontWeight.w600,
@@ -167,26 +179,28 @@ class _PrivacyScreenState extends State<PrivacyScreen> {
           const SizedBox(height: 22),
 
           // 3. Which circles see them
-          const CircleGroupLabel('Who can see it'),
-          CircleGroup(
-            rows: [
-              for (final audience in _audiences)
-                _SettingRow(
-                  leading: CircleEmojiBubble(audience.emoji),
-                  title: audience.name,
-                  subtitle: audience.size,
-                  trailing: CirclePillButton(
-                    label: audience.access,
-                    horizontalPadding: 12,
-                    onPressed: () => showCircleSnack(
-                      context,
-                      'Choosing what ${audience.name} sees is coming soon 👀',
+          if (widget.showDemo) ...[
+            const CircleGroupLabel('Who can see it'),
+            CircleGroup(
+              rows: [
+                for (final audience in _audiences)
+                  _SettingRow(
+                    leading: CircleEmojiBubble(audience.emoji),
+                    title: audience.name,
+                    subtitle: audience.size,
+                    trailing: CirclePillButton(
+                      label: audience.access,
+                      horizontalPadding: 12,
+                      onPressed: () => showCircleSnack(
+                        context,
+                        'Choosing what ${audience.name} sees is coming soon 👀',
+                      ),
                     ),
                   ),
-                ),
-            ],
-          ),
-          const SizedBox(height: 22),
+              ],
+            ),
+            const SizedBox(height: 22),
+          ],
 
           // 4. Take a break
           const CircleGroupLabel('Take a break'),
@@ -224,15 +238,16 @@ class _PrivacyScreenState extends State<PrivacyScreen> {
                 label: 'Privacy policy',
                 onTap: () => push(const PrivacyPolicyScreen()),
               ),
-              _NavRow(
-                icon: Icons.link_off_rounded,
-                label: 'Disconnect Fitbit',
-                danger: true,
-                onTap: () => showCircleSnack(
-                  context,
-                  'Disconnecting Fitbit is coming soon 👀',
+              if (widget.showDemo)
+                _NavRow(
+                  icon: Icons.link_off_rounded,
+                  label: 'Disconnect Fitbit',
+                  danger: true,
+                  onTap: () => showCircleSnack(
+                    context,
+                    'Disconnecting Fitbit is coming soon 👀',
+                  ),
                 ),
-              ),
             ],
           ),
         ],
