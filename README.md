@@ -57,6 +57,7 @@ flutter run
 
 - Android 8.0 (API 26) or later. Health Connect is built into Android 14+; on older versions the app offers to install it.
 - To see real numbers on an emulator, add sample steps or sleep with Google's Health Connect Toolbox app, then tap **Connect Health Connect** on My Stats.
+- If **Continue with Google** fails on a new development machine, register that machine's debug SHA-1/SHA-256 fingerprints by following [Google sign-in setup](docs/google-sign-in.md).
 
 ### iOS
 
