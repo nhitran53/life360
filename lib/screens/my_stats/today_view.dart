@@ -244,10 +244,16 @@ class _TodayCard extends StatelessWidget {
         : metric.higherIsBetter
         ? '${formatStat(metric, value)} / ${formatStat(metric, target)}'
         : '${formatStat(metric, value)} of ${formatStat(metric, target)}';
+    // Read aloud: "of" instead of a slash, and no cheer emoji.
+    final spoken = denied
+        ? '${metric.label}: $ofGoal. $status'
+        : '${metric.label}: ${formatStat(metric, value)} of '
+              '${formatStat(metric, target)}, '
+              '${hit && metric.higherIsBetter ? 'goal hit' : status}';
 
     return Semantics(
       container: true,
-      label: '${metric.label}: $ofGoal. $status',
+      label: spoken,
       child: ExcludeSemantics(
         child: ChunkyCard(
           key: ValueKey('today-${metric.name}'),

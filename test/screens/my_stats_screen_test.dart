@@ -114,6 +114,33 @@ void main() {
     expect(find.byKey(const ValueKey('goal-hit-screenTime')), findsNothing);
   });
 
+  testWidgets('Today cards read value against goal, goal hit when met', (
+    tester,
+  ) async {
+    final handle = tester.ensureSemantics();
+    await pumpScreen(
+      tester,
+      goals: const DailyGoals(
+        steps: 1,
+        sleepMinutes: 1,
+        workoutMinutes: 1,
+        activeCalories: 1,
+      ),
+    );
+    final today = await myToday();
+
+    final steps = find.byKey(const ValueKey('today-steps'));
+    await tester.ensureVisible(steps);
+    expect(
+      find.bySemanticsLabel(
+        '${StatMetric.steps.label}: ${formatStat(StatMetric.steps, today.steps)}'
+        ' of ${formatStat(StatMetric.steps, 1)}, goal hit',
+      ),
+      findsOneWidget,
+    );
+    handle.dispose();
+  });
+
   testWidgets('This week shows a chart per stat', (tester) async {
     await pumpScreen(tester);
     await tester.tap(find.byKey(const ValueKey('view-week')));
